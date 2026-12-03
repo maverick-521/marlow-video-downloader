@@ -1,0 +1,17 @@
+{
+  "name": "marlow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Save a video in the browser. yt-dlp and ffmpeg do the download.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test server/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

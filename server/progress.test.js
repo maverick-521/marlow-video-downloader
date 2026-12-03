@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { humanizeError, parseProgress } from './progress.js'
+import { buildArgs, formatSelector } from './args.js'
+import { allowHit } from './limit.js'
+
+describe('parseProgress', () => {
+  it('reads the template and the default yt-dlp line', () => {
+    assert.deepEqual(parseProgress('MARLOW|  42.0%|  1.25MiB/s|00:12'), {
+      type: 'progress',
+      percent: 42,
+      speed: '1.25MiB/s',
+      eta: '00:12',
+    })
+    assert.equal(parseProgress('[download]  12.5% of 10.00MiB at 1.00MiB/s ETA 00:08')?.percent, 12.5)
+    assert.equal(parseProgress('[Merger] Merging formats into "out.mp4"')?.status, 'Merging')
+    assert.equal(parseProgress('[ExtractAudio] Destination: out.mp3')?.status, 'Extracting audio')
+    assert.equal(parseProgress('ERROR: Private video')?.message, 'Private video')
+    assert.equal(parseProgress('nothing'), null)
+  })
+})
+
+describe('humanizeError', () => {
+  it('turns known yt-dlp failures into one sentence', () => {
+    assert.match(humanizeError('ERROR: This video is DRM protected'), /DRM/)
+    assert.match(humanizeError('ERROR: Sign in to confirm you’re not a bot'), /sign-in/)
+    assert.match(humanizeError('ERROR: Unsupported URL: https://example.test'), /not supported/)
+    assert.match(humanizeError('ERROR: requested format is not available'), /Try Max/)
+    assert.match(humanizeError('ERROR: ffmpeg not found'), /ffmpeg/)
+    assert.match(humanizeError('ERROR: unable to download video data: Connection reset'), /connection failed/)
+  })
+})
+
+describe('buildArgs', () => {
+  it('asks for the highest picture and audio, merged to mp4', () => {
+    assert.equal(formatSelector('max'), 'bv*+ba/b')
+    assert.match(formatSelector('1080'), /height<=1080/)
+    const args = buildArgs({ url: 'https://example.com/watch?v=1&x=;rm', quality: 'max', output: '/tmp/out.%(ext)s' })
+    assert.equal(args.at(-1), 'https://example.com/watch?v=1&x=;rm')
+    assert.equal(args.at(-2), '--')
+    assert.equal(args[args.indexOf('-f') + 1], 'bv*+ba/b')
+    assert.equal(args[args.indexOf('--merge-output-format') + 1], 'mp4')
+    assert.equal(args.includes('--no-playlist'), true)
+    const audio = buildArgs({ url: 'https://example.com/a', quality: 'audio', output: '/tmp/a.%(ext)s' })
+    assert.equal(audio[audio.indexOf('--audio-format') + 1], 'mp3')
+    assert.equal(audio.includes('--merge-output-format'), false)
+  })
+})
+
+describe('allowHit', () => {
+  it('stops after the window is full', () => {
+    const store = new Map()
+    for (let i = 0; i < 8; i += 1) assert.equal(allowHit(store, '1.1.1.1', 1_000 + i), true)
+    assert.equal(allowHit(store, '1.1.1.1', 1_008), false)
+    assert.equal(allowHit(store, '1.1.1.1', 1_000 + 10 * 60 * 1000), true)
+  })
+})

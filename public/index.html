@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <title>Marlow</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="sky" aria-hidden="true">
+      <div class="sky__air"></div>
+      <div class="sky__dawn"></div>
+      <div class="sky__vignette"></div>
+      <div class="sky__grain"></div>
+    </div>
+    <main>
+      <p class="mark">Marlow</p>
+      <form id="form">
+        <label class="glass field">
+          <span class="micro">Link</span>
+          <input id="url" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://" required />
+          <button class="text" id="paste" type="button">Paste</button>
+        </label>
+
+        <button class="go" id="go" type="submit" aria-label="Download">
+          <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="ring__track" cx="50" cy="50" r="47"></circle>
+            <circle class="ring__value" cx="50" cy="50" r="47"></circle>
+          </svg>
+          <span class="lens glass">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 4.5v10"></path>
+              <path d="M7.5 11.5 12 16l4.5-4.5"></path>
+              <path d="M5.5 19.5h13"></path>
+            </svg>
+            <span class="pct" id="pct" hidden>0</span>
+          </span>
+        </button>
+
+        <p class="status" id="status" role="status"></p>
+
+        <div class="controls">
+          <div class="glass seg" role="radiogroup" aria-label="Quality">
+            <button type="button" data-quality="max" aria-pressed="true">Max</button>
+            <button type="button" data-quality="1080" aria-pressed="false">1080p</button>
+            <button type="button" data-quality="720" aria-pressed="false">720p</button>
+            <button type="button" data-quality="audio" aria-pressed="false" aria-label="Audio only (MP3)">Audio</button>
+          </div>
+          <label class="glass field name">
+            <span class="micro">Save as</span>
+            <input id="filename" name="filename" type="text" maxlength="80" autocomplete="off" placeholder="Video title" />
+          </label>
+        </div>
+      </form>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

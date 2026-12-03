@@ -1,0 +1,8 @@
+node_modules
+.git
+tmp
+data
+bin
+*.log
+*.md
+render.yaml
