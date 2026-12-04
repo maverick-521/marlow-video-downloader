@@ -49,3 +49,33 @@ export function humanizeError(output) {
 
 export const PROGRESS_TEMPLATE =
   'download:MARLOW|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s'
+
+export function createProgressTracker() {
+  let expected = 1
+  let index = -1
+  let last = 0
+  const weights = () => (expected === 2 ? [0.85, 0.15] : Array.from({ length: expected }, () => 1 / expected))
+  return {
+    line(input) {
+      const line = String(input).replace(/\u001b\[[0-9;]*m/g, '').trim()
+      const formats = /Downloading\s+\d+\s+format\(s\):\s*(\S+)/i.exec(line)
+      if (formats) {
+        expected = Math.max(1, Math.min(4, formats[1].split('+').length))
+        index = -1
+        return
+      }
+      if (/^\[download\]\s+Destination:/i.test(line) || /^\[download\].*has already been downloaded/i.test(line)) {
+        index = Math.min(index + 1, expected - 1)
+      }
+    },
+    percent(raw) {
+      const w = weights()
+      const i = Math.max(0, index)
+      let done = 0
+      for (let k = 0; k < i; k += 1) done += w[k]
+      const overall = (done + (w[i] ?? 0) * (Math.max(0, Math.min(100, raw)) / 100)) * 100
+      last = Math.max(last, Math.min(99, overall))
+      return Math.round(last * 10) / 10
+    },
+  }
+}

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { buildArgs, isYouTube, probeArgs } from './args.js'
 import { allowHit } from './limit.js'
-import { humanizeError, parseProgress } from './progress.js'
+import { createProgressTracker, humanizeError, parseProgress } from './progress.js'
 import { assertPublicHttpUrl, contentDisposition, extensionFor, normalizeQuality, sanitizeFilename, sectionSpec } from './validate.js'
 
 const MEDIA = new Set(['.mp4', '.mkv', '.webm', '.mp3', '.m4a'])
@@ -113,11 +113,13 @@ export function createJobs({
   }
 
   function consume(job, line) {
+    job.tracker ??= createProgressTracker()
+    job.tracker.line(line)
     const parsed = parseProgress(line)
     if (!parsed) return
     if (parsed.type === 'progress' && job.status !== 'merging') {
       job.status = 'downloading'
-      job.percent = parsed.percent
+      job.percent = job.tracker.percent(parsed.percent)
       job.speed = parsed.speed
       job.message = ''
       push(job)

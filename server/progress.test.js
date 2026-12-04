@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { humanizeError, parseProgress } from './progress.js'
+import { createProgressTracker, humanizeError, parseProgress } from './progress.js'
 import { buildArgs, formatSelector, playlistFlags, youtubeExtractorArgs } from './args.js'
 import { allowHit } from './limit.js'
 
@@ -71,5 +71,25 @@ describe('allowHit', () => {
     for (let i = 0; i < 8; i += 1) assert.equal(allowHit(store, '1.1.1.1', 1_000 + i), true)
     assert.equal(allowHit(store, '1.1.1.1', 1_008), false)
     assert.equal(allowHit(store, '1.1.1.1', 1_000 + 10 * 60 * 1000), true)
+  })
+})
+
+describe('createProgressTracker', () => {
+  it('never goes backwards across separate video and audio streams', () => {
+    const t = createProgressTracker()
+    t.line('[info] abc: Downloading 1 format(s): 137+140')
+    t.line('[download] Destination: out.f137.mp4')
+    const seen = [t.percent(5), t.percent(60), t.percent(100)]
+    t.line('[download] Destination: out.f140.m4a')
+    seen.push(t.percent(10), t.percent(100))
+    for (let i = 1; i < seen.length; i += 1) assert.ok(seen[i] >= seen[i - 1], seen.join(','))
+    assert.equal(seen[2], 85)
+    assert.equal(seen.at(-1), 99)
+  })
+  it('handles a single stream', () => {
+    const t = createProgressTracker()
+    t.line('[info] abc: Downloading 1 format(s): 18')
+    t.line('[download] Destination: out.mp4')
+    assert.equal(t.percent(50), 50)
   })
 })
