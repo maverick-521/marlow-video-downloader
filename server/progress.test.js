@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { humanizeError, parseProgress } from './progress.js'
-import { buildArgs, formatSelector } from './args.js'
+import { buildArgs, formatSelector, playlistFlags, youtubeExtractorArgs } from './args.js'
 import { allowHit } from './limit.js'
 
 describe('parseProgress', () => {
@@ -23,11 +23,13 @@ describe('parseProgress', () => {
 describe('humanizeError', () => {
   it('turns known yt-dlp failures into one sentence', () => {
     assert.match(humanizeError('ERROR: This video is DRM protected'), /DRM/)
-    assert.match(humanizeError('ERROR: Sign in to confirm you’re not a bot'), /sign-in/)
+    assert.match(humanizeError('ERROR: Sign in to confirm you’re not a bot'), /blocking downloads from this server/)
     assert.match(humanizeError('ERROR: Unsupported URL: https://example.test'), /not supported/)
     assert.match(humanizeError('ERROR: requested format is not available'), /Try Max/)
     assert.match(humanizeError('ERROR: ffmpeg not found'), /ffmpeg/)
     assert.match(humanizeError('ERROR: unable to download video data: Connection reset'), /connection failed/)
+    assert.match(humanizeError('ERROR: This playlist does not exist'), /no videos/)
+    assert.match(humanizeError('ERROR: Video unavailable in your country'), /not available in your country/)
   })
 })
 
@@ -41,9 +43,25 @@ describe('buildArgs', () => {
     assert.equal(args[args.indexOf('-f') + 1], 'bv*+ba/b')
     assert.equal(args[args.indexOf('--merge-output-format') + 1], 'mp4')
     assert.equal(args.includes('--no-playlist'), true)
+    assert.equal(args[args.indexOf('--socket-timeout') + 1], '120')
+    const clip = buildArgs({ url: 'https://example.com/a', quality: '720', output: '/tmp/a.%(ext)s', section: '*90-120' })
+    assert.equal(clip[clip.indexOf('--download-sections') + 1], '*90-120')
     const audio = buildArgs({ url: 'https://example.com/a', quality: 'audio', output: '/tmp/a.%(ext)s' })
     assert.equal(audio[audio.indexOf('--audio-format') + 1], 'mp3')
     assert.equal(audio.includes('--merge-output-format'), false)
+    assert.deepEqual(playlistFlags('https://www.youtube.com/playlist?list=PL1'), ['--yes-playlist', '--playlist-items', '1'])
+    assert.deepEqual(playlistFlags('https://www.youtube.com/watch?v=abc&list=PL1'), ['--no-playlist'])
+    const saved = buildArgs({
+      url: 'https://www.youtube.com/watch?v=abc',
+      quality: 'max',
+      output: '/tmp/out.%(ext)s',
+      cookiesPath: '/tmp/cookies.txt',
+      playerClient: 'web_safari',
+      poToken: 'mweb.gvs+token',
+    })
+    assert.equal(saved[saved.indexOf('--cookies') + 1], '/tmp/cookies.txt')
+    assert.equal(saved[saved.indexOf('--extractor-args') + 1], 'youtube:player_client=web_safari;po_token=mweb.gvs+token')
+    assert.deepEqual(youtubeExtractorArgs('', ''), [])
   })
 })
 

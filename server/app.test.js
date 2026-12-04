@@ -42,6 +42,46 @@ async function listen(app) {
   return server
 }
 
+describe('queue limits', () => {
+  it('refuses a second job while one is running, and cancel removes the temp folder', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'marlow-limit-'))
+    const tools = { ytdlp: 'yt-dlp', ffmpeg: 'ffmpeg', status: 'ready' }
+    let child
+    const jobs = createJobs({
+      tools,
+      root,
+      maxActive: 1,
+      stallMs: 50,
+      resolveUrl: async (input) => {
+        const { assertPublicHttpUrl } = await import('./validate.js')
+        return assertPublicHttpUrl(input, async () => [{ address: '93.184.216.34', family: 4 }])
+      },
+      spawnProcess: () => {
+        child = stream()
+        child.stdout = stream()
+        child.stderr = stream()
+        child.pid = 0
+        child.kill = () => child.emit('close', null)
+        return child
+      },
+    })
+    try {
+      const first = await jobs.start({ url: 'https://example.com/a', quality: 'max', filename: '', ip: '9.9.9.9' })
+      assert.equal(first.status, 202)
+      const second = await jobs.start({ url: 'https://example.com/b', quality: 'max', filename: '', ip: '9.9.9.9' })
+      assert.equal(second.status, 429)
+      const dir = path.join(root, first.body.id)
+      assert.equal(jobs.cancel(first.body.id), true)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.equal(jobs.get(first.body.id).status, 'cancelled')
+      await fs.access(dir).then(() => assert.fail('temp dir remained'), () => {})
+    } finally {
+      jobs.stopAll()
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('HTTP API', () => {
   it('serves health, blocks private URLs, and streams a finished file', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'marlow-test-'))
@@ -117,6 +157,11 @@ describe('HTTP API', () => {
       const { value } = await reader.read()
       await reader.cancel()
       assert.match(Buffer.from(value).toString(), /event: done/)
+
+      const partial = await fetch(`${base}/api/jobs/${id}/file`, { headers: { range: 'bytes=0-3' } })
+      assert.equal(partial.status, 206)
+      assert.equal(partial.headers.get('content-range'), 'bytes 0-3/10')
+      assert.equal(Buffer.from(await partial.arrayBuffer()).toString(), 'fake')
 
       const file = await fetch(`${base}/api/jobs/${id}/file`)
       assert.equal(file.status, 200)

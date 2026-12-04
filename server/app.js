@@ -49,6 +49,8 @@ export function createApp({ jobs, tools }) {
         url: req.body?.url,
         quality: req.body?.quality,
         filename: req.body?.filename,
+        startAt: req.body?.start,
+        endAt: req.body?.end,
         ip: req.ip || req.socket.remoteAddress || 'local',
       })
       res.status(result.status).json(result.body)
@@ -68,6 +70,7 @@ export function createApp({ jobs, tools }) {
     res.setHeader('Content-Type', 'text/event-stream')
     res.setHeader('Cache-Control', 'no-cache, no-transform')
     res.setHeader('Connection', 'keep-alive')
+    res.setHeader('X-Accel-Buffering', 'no')
     res.flushHeaders?.()
     jobs.attach(req.params.id, res)
     const beat = setInterval(() => res.write(': keep-alive\n\n'), 15000)
@@ -83,10 +86,34 @@ export function createApp({ jobs, tools }) {
       if (!file) return res.status(404).json({ message: 'That file is not ready.' })
       res.setHeader('Content-Type', TYPES[path.extname(file.filename).toLowerCase()] || 'application/octet-stream')
       res.setHeader('Content-Disposition', file.disposition)
-      res.setHeader('Content-Length', String(file.size))
-      res.setHeader('Cache-Control', 'no-store')
-      const stream = fs.createReadStream(file.path)
-      const release = () => file.release()
+      res.setHeader('Accept-Ranges', 'bytes')
+      res.setHeader('Cache-Control', 'private, no-transform')
+      res.setHeader('X-Accel-Buffering', 'no')
+      file.open?.()
+      const release = () => file.release?.()
+      let start = 0
+      let end = file.size - 1
+      const range = req.headers.range
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+        if (!match || (match[1] === '' && match[2] === '')) {
+          file.release?.()
+          return res.status(416).setHeader('Content-Range', `bytes */${file.size}`).end()
+        }
+        start = match[1] === '' ? Math.max(0, file.size - Number(match[2])) : Number(match[1])
+        end = match[2] === '' || match[1] === '' ? file.size - 1 : Number(match[2])
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= file.size) {
+          file.release?.()
+          return res.status(416).setHeader('Content-Range', `bytes */${file.size}`).end()
+        }
+        end = Math.min(end, file.size - 1)
+        res.status(206)
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`)
+        res.setHeader('Content-Length', String(end - start + 1))
+      } else {
+        res.setHeader('Content-Length', String(file.size))
+      }
+      const stream = fs.createReadStream(file.path, { start, end })
       stream.on('error', () => {
         release()
         if (!res.headersSent) res.status(500).end()

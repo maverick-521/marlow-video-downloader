@@ -78,7 +78,8 @@ export function sanitizeFilename(input) {
   name = name.replace(/[<>:"|?*%]/g, '').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
   name = name.replace(/\.(mp4|mkv|webm|m4a|mp3)$/i, '').trim()
   if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) name = ''
-  if (name.length > 80) name = name.slice(0, 80).trim()
+  const chars = [...name]
+  if (chars.length > 80) name = chars.slice(0, 80).join('').trim()
   return name
 }
 
@@ -89,4 +90,25 @@ export function contentDisposition(filename) {
 
 export function extensionFor(quality) {
   return quality === 'audio' ? 'mp3' : 'mp4'
+}
+
+export function parseClock(value) {
+  if (value == null || String(value).trim() === '') return null
+  const text = String(value).trim()
+  if (/^\d+(\.\d+)?$/.test(text)) return Number(text)
+  const parts = text.split(':').map((part) => Number(part))
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !Number.isFinite(part) || part < 0)) return undefined
+  if (parts.length === 2) return parts[0] * 60 + parts[1]
+  return parts[0] * 3600 + parts[1] * 60 + parts[2]
+}
+
+export function sectionSpec(start, end) {
+  const from = parseClock(start)
+  const to = parseClock(end)
+  if (from === undefined || to === undefined) return { ok: false, message: 'Use a time like 1:30 or 1:02:00.' }
+  if (from == null && to == null) return { ok: true, spec: '' }
+  if (from != null && to != null && to <= from) return { ok: false, message: 'The end time has to be after the start.' }
+  const left = from == null ? 0 : from
+  const right = to == null ? 'inf' : to
+  return { ok: true, spec: `*${left}-${right}` }
 }

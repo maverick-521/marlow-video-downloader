@@ -23,20 +23,36 @@ docker build -t marlow .
 docker run --rm -p 8080:8080 marlow
 ```
 
-The image already contains ffmpeg and a current yt-dlp binary. Rebuild the image when sites change.
+The image contains ffmpeg and yt-dlp. On startup the server runs `yt-dlp -U`, so site support stays current without a new image.
 
 ## Render
 
-`render.yaml` is a free Docker web service. Free instances sleep after 15 minutes without traffic, and the disk is ephemeral. Finished files are streamed once and then deleted.
+`render.yaml` is a free Docker web service. Free instances sleep after 15 minutes without traffic, and the disk is ephemeral. A finished file stays only long enough for the browser to finish reading it.
 
 ## API
 
 - `GET /api/health`
 - `POST /api/probe` with `{ "url" }`
-- `POST /api/jobs` with `{ "url", "quality", "filename" }`
+- `POST /api/jobs` with `{ "url", "quality", "filename", "start", "end" }`
 - `GET /api/jobs/:id`
 - `GET /api/jobs/:id/events` (server-sent events)
 - `GET /api/jobs/:id/file` (`Content-Disposition: attachment`)
 - `DELETE /api/jobs/:id`
 
-`quality` is `max` (default), `1080`, `720`, or `audio`. Private hosts, localhost, and link-local addresses are rejected.
+`quality` is `max` (default), `1080`, `720`, or `audio`. A playlist link saves the first video. Private hosts, localhost, and link-local addresses are rejected.
+
+There is no duration cap. A long file stays on disk for twice its length (at least 30 minutes, or 24 hours if the length is unknown) so the browser can keep reading it. The file response accepts `Range`, and the progress stream sends a heartbeat every 15 seconds.
+
+From and To are optional. Leave them blank for the whole video. `1:30` and `1:02:00` are both fine.
+
+## YouTube
+
+The server tries YouTube with no account: Deno, a local PO-token provider (`bgutil`), and the player clients `mweb`, `tv`, `web_safari`, `android_vr`, and `ios`. If that is blocked, the page asks your browser to request the file itself. Cookies are only used after those fail, and only if you set them.
+
+These are optional and are never stored in the repo:
+
+- `YTDLP_COOKIES` — base64 of a Netscape `cookies.txt` from a signed-in browser. Last resort.
+- `YTDLP_PO_TOKEN` — optional token in yt-dlp’s form, such as `mweb.gvs+TOKEN`. A token is tied to one video.
+- `YTDLP_PLAYER_CLIENT` — overrides the client list. Set it empty to leave the choice to yt-dlp.
+
+On Render, add secrets in the dashboard. Do not commit a cookies file.

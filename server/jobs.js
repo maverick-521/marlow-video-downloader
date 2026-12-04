@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { buildArgs } from './args.js'
+import { buildArgs, isYouTube, probeArgs } from './args.js'
 import { allowHit } from './limit.js'
 import { humanizeError, parseProgress } from './progress.js'
-import { assertPublicHttpUrl, contentDisposition, extensionFor, normalizeQuality, sanitizeFilename } from './validate.js'
+import { assertPublicHttpUrl, contentDisposition, extensionFor, normalizeQuality, sanitizeFilename, sectionSpec } from './validate.js'
 
 const MEDIA = new Set(['.mp4', '.mkv', '.webm', '.mp3', '.m4a'])
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -58,11 +58,13 @@ export function createJobs({
 
   async function outputFile(job) {
     const names = await fs.readdir(job.dir).catch(() => [])
-    const found = names
-      .filter((name) => MEDIA.has(path.extname(name).toLowerCase()) && !name.endsWith('.part'))
-      .sort()
+    const found = names.filter((name) => MEDIA.has(path.extname(name).toLowerCase()) && !name.endsWith('.part'))
     if (!found.length) return null
-    const file = path.resolve(job.dir, found[0])
+    const sized = await Promise.all(
+      found.map(async (name) => ({ name, size: (await fs.stat(path.join(job.dir, name)).catch(() => ({ size: 0 }))).size })),
+    )
+    sized.sort((a, b) => b.size - a.size)
+    const file = path.resolve(job.dir, sized[0].name)
     if (!file.startsWith(path.resolve(job.dir) + path.sep)) return null
     return file
   }
@@ -74,23 +76,35 @@ export function createJobs({
       job.status = 'cancelled'
       job.message = 'Cancelled.'
       push(job)
+      fs.rm(job.dir, { recursive: true, force: true }).catch(() => {})
       return
     }
     if (code === 0) {
-      outputFile(job).then((file) => {
-        if (!file) {
+      outputFile(job)
+        .then((file) => {
+          if (!file) {
+            job.status = 'failed'
+            job.message = 'The file did not finish.'
+          } else {
+            job.file = file
+            job.filename = job.filename || path.basename(file)
+            job.status = 'done'
+            job.percent = 100
+            job.speed = ''
+            job.message = 'Saved.'
+            job.retainUntil = Date.now() + 24 * 60 * 60 * 1000
+            mediaDuration(file).then((duration) => {
+              job.duration = duration
+              if (duration > 0) job.retainUntil = Date.now() + Math.max(30 * 60 * 1000, duration * 2 * 1000)
+            })
+          }
+          push(job)
+        })
+        .catch(() => {
           job.status = 'failed'
           job.message = 'The file did not finish.'
-        } else {
-          job.file = file
-          job.filename = job.filename || path.basename(file)
-          job.status = 'done'
-          job.percent = 100
-          job.speed = ''
-          job.message = 'Saved.'
-        }
-        push(job)
-      })
+          push(job)
+        })
       return
     }
     job.status = 'failed'
@@ -117,7 +131,7 @@ export function createJobs({
     }
   }
 
-  function wire(job, child) {
+  function wire(job, child, onClose) {
     const buffers = new WeakMap()
     const onData = (stream) => {
       stream.setEncoding?.('utf8')
@@ -137,12 +151,28 @@ export function createJobs({
     }
     child.on('error', (error) => {
       job.stderr = error.message
-      finish(job, 1)
+      onClose(1)
     })
-    child.on('close', (code) => finish(job, code))
+    child.on('close', (code) => onClose(code ?? 1))
   }
 
-  async function start({ url, quality, filename, ip }) {
+  function killChild(child) {
+    if (!child) return
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      /* already gone */
+    }
+    if (child.pid && process.platform !== 'win32') {
+      try {
+        process.kill(-child.pid, 'SIGTERM')
+      } catch {
+        /* not a process group */
+      }
+    }
+  }
+
+  async function start({ url, quality, filename, ip, startAt, endAt }) {
     if (!tools?.ytdlp || !tools?.ffmpeg) {
       return { status: 503, body: { message: 'The downloader is still getting ready.' } }
     }
@@ -150,6 +180,8 @@ export function createJobs({
     if (!chosen) return { status: 400, body: { message: 'Choose a quality from the list.' } }
     const checked = await resolveUrl(url)
     if (!checked.ok) return { status: 400, body: { message: checked.message } }
+    const section = sectionSpec(startAt, endAt)
+    if (!section.ok) return { status: 400, body: { message: section.message } }
     if (!allowHit(hits, ip || 'local', now())) {
       return { status: 429, body: { message: 'Too many downloads from this network. Wait a few minutes.' } }
     }
@@ -162,12 +194,6 @@ export function createJobs({
     const safe = sanitizeFilename(filename)
     const ext = extensionFor(chosen)
     const output = safe ? path.join(dir, `${safe}.%(ext)s`) : path.join(dir, '%(title).120B.%(ext)s')
-    const args = buildArgs({
-      url: checked.url,
-      quality: chosen,
-      output,
-      ffmpegPath: tools.ffmpegLocation,
-    })
     const job = {
       id,
       dir,
@@ -185,17 +211,71 @@ export function createJobs({
       child: null,
     }
     jobs.set(id, job)
-    const child = spawnProcess(tools.ytdlp, args, { cwd: dir, windowsHide: true })
-    job.child = child
-    wire(job, child)
-    job.timer = setTimeout(() => {
-      if (!job.settled) {
-        job.stderr = 'ERROR: timed out'
-        job.cancelled = false
-        child.kill('SIGTERM')
-      }
-    }, 12 * 60 * 1000)
+    const plans = isYouTube(checked.url)
+      ? [
+          { playerClient: tools.playerClient || 'mweb,tv,web_safari,android_vr,ios', cookies: false },
+          ...(tools.cookiesPath ? [{ playerClient: tools.playerClient || 'tv', cookies: true }] : []),
+        ]
+      : [{ playerClient: '', cookies: Boolean(tools.cookiesPath) }]
+    void runAttempts(job, { url: checked.url, quality: chosen, output, section: section.spec, plans })
     return { status: 202, body: { id } }
+  }
+
+  function spawnAndWait(job, args) {
+    return new Promise((resolve) => {
+      let child
+      try {
+        child = spawnProcess(tools.ytdlp, args, {
+          cwd: job.dir,
+          windowsHide: true,
+          detached: process.platform !== 'win32',
+        })
+      } catch (error) {
+        job.stderr = error instanceof Error ? error.message : 'Could not start yt-dlp.'
+        resolve(1)
+        return
+      }
+      job.child = child
+      wire(job, child, (code) => resolve(code ?? 1))
+    })
+  }
+
+  async function runAttempts(job, spec) {
+    for (const plan of spec.plans) {
+      if (job.cancelled) {
+        finish(job, null)
+        return
+      }
+      job.stderr = ''
+      job.message = plan.cookies ? 'Trying a saved sign-in' : 'Starting'
+      push(job)
+      const args = buildArgs({
+        url: spec.url,
+        quality: spec.quality,
+        output: spec.output,
+        section: spec.section,
+        ffmpegPath: tools.ffmpegLocation,
+        cookiesPath: plan.cookies ? tools.cookiesPath : '',
+        playerClient: plan.playerClient,
+        poToken: plan.cookies ? tools.poToken : tools.poToken,
+        jsRuntime: tools.deno,
+        pluginDir: tools.pluginDir,
+        potBase: tools.potBase,
+      })
+      const code = await spawnAndWait(job, args)
+      if (job.cancelled) {
+        finish(job, null)
+        return
+      }
+      if (code === 0) {
+        finish(job, 0)
+        return
+      }
+      const retry = /sign in|not a bot|you.?re human|403|login required|format is not available|unable to extract/i.test(job.stderr)
+      if (!retry) break
+      await clearPartial(job.dir)
+    }
+    finish(job, 1)
   }
 
   function get(id) {
@@ -220,8 +300,7 @@ export function createJobs({
     const job = ID.test(id) ? jobs.get(id) : null
     if (!job || job.settled) return false
     job.cancelled = true
-    clearTimeout(job.timer)
-    job.child?.kill('SIGTERM')
+    killChild(job.child)
     return true
   }
 
@@ -237,7 +316,17 @@ export function createJobs({
       size: stat.size,
       filename: job.filename || path.basename(filePath),
       disposition: contentDisposition(job.filename || path.basename(filePath)),
-      release: () => fs.rm(job.dir, { recursive: true, force: true }).catch(() => {}),
+      open: () => {
+        job.readers = (job.readers || 0) + 1
+      },
+      release: () => {
+        job.readers = Math.max(0, (job.readers || 1) - 1)
+        if (!job.retainUntil) {
+          const duration = job.duration || 0
+          const retain = duration > 0 ? Math.max(30 * 60 * 1000, duration * 2 * 1000) : 24 * 60 * 60 * 1000
+          job.retainUntil = Date.now() + retain
+        }
+      },
     }
   }
 
@@ -247,18 +336,18 @@ export function createJobs({
     if (!tools?.ytdlp) return { status: 503, body: { message: 'The downloader is still getting ready.' } }
     const exec = run ?? probeWithSpawn
     try {
-      const payload = await exec(tools.ytdlp, checked.url)
+      const payload = await exec(tools.ytdlp, checked.url, tools)
       return { status: 200, body: payload }
     } catch (error) {
       return { status: 502, body: { message: humanizeError(error?.stderr || error?.message || '') } }
     }
   }
 
-  function sweep(maxAgeMs = 20 * 60 * 1000) {
-    const cutoff = now() - maxAgeMs
+  function sweep() {
+    const clock = now()
     for (const [id, job] of jobs) {
-      if (job.createdAt > cutoff) continue
-      if (!job.settled) job.child?.kill('SIGTERM')
+      if (!job.settled || job.readers) continue
+      if (!job.retainUntil || job.retainUntil > clock) continue
       jobs.delete(id)
       fs.rm(job.dir, { recursive: true, force: true }).catch(() => {})
     }
@@ -266,23 +355,38 @@ export function createJobs({
 
   function stopAll() {
     for (const job of jobs.values()) {
-      clearTimeout(job.timer)
       job.cancelled = true
-      job.child?.kill('SIGTERM')
+      killChild(job.child)
     }
   }
 
   return { start, get, attach, detach, cancel, file, probe, sweep, stopAll, jobs }
 }
 
-function probeWithSpawn(bin, url) {
+async function clearPartial(dir) {
+  const names = await fs.readdir(dir).catch(() => [])
+  await Promise.all(names.map((name) => fs.rm(path.join(dir, name), { recursive: true, force: true }).catch(() => {})))
+}
+
+function mediaDuration(file) {
+  return new Promise((resolve) => {
+    execFile(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file],
+      { timeout: 30_000 },
+      (_error, stdout) => {
+        const duration = Number(String(stdout ?? '').trim())
+        resolve(Number.isFinite(duration) ? duration : 0)
+      },
+    )
+  })
+}
+
+function probeWithSpawn(bin, url, tools = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ['-J', '--no-warnings', '--no-playlist', '--skip-download', '--', url], {
-      windowsHide: true,
-    })
+    const child = spawn(bin, probeArgs(url, tools), { windowsHide: true })
     let stdout = ''
     let stderr = ''
-    const timer = setTimeout(() => child.kill('SIGTERM'), 25_000)
     child.stdout?.on('data', (chunk) => {
       stdout += chunk.toString()
     })
@@ -290,11 +394,9 @@ function probeWithSpawn(bin, url) {
       stderr += chunk.toString()
     })
     child.on('error', (error) => {
-      clearTimeout(timer)
       reject(error)
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
       if (code !== 0) {
         const error = new Error('probe failed')
         error.stderr = stderr || stdout

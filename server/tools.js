@@ -40,7 +40,7 @@ export async function ensureTools(tools, binDir) {
   tools.status = 'checking'
   const ytdlp = (await which('yt-dlp')) || path.join(binDir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
   if (await version(ytdlp, 'ytdlp')) tools.ytdlp = ytdlp
-  else {
+  if (!tools.ytdlp) {
     tools.status = 'fetching yt-dlp'
     const asset = ytdlpAsset(process.platform, process.arch)
     if (!asset) throw new Error('No yt-dlp build for this system.')
@@ -65,7 +65,18 @@ export async function ensureTools(tools, binDir) {
     tools.status = 'fetching ffmpeg'
     await installFfmpeg(tools, binDir)
   }
+  tools.status = 'updating yt-dlp'
+  await updateYtDlp(tools.ytdlp)
   tools.status = 'ready'
+}
+
+async function updateYtDlp(bin) {
+  if (!bin) return
+  try {
+    await exec(bin, ['-U'], { timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
+  } catch {
+    /* keep the copy we already have */
+  }
 }
 
 async function installFfmpeg(tools, binDir) {

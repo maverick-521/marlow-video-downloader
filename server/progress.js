@@ -34,8 +34,11 @@ export function humanizeError(output) {
   const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '')
   if (/drm/i.test(text)) return 'This video is locked with DRM.'
   if (/private video/i.test(text)) return 'This video is private.'
-  if (/sign in|not a bot|login required/i.test(text)) return 'The site asked for a sign-in before it would play.'
+  if (/sign in|not a bot|you.?re human|login required/i.test(text)) return 'YouTube is blocking downloads from this server.'
+  if (/playlist does not exist|no (videos|entries)|empty playlist/i.test(text)) return 'That playlist has no videos to save.'
   if (/unsupported url|no suitable extractor|unable to extract/i.test(text)) return 'This link is not supported.'
+  if (/not available in your country|unavailable in your country|geo.?restrict/i.test(text)) return 'This video is not available in your country.'
+  if (/age[- ]restricted|confirm your age/i.test(text)) return 'This video is age-restricted.'
   if (/unavailable|has been removed/i.test(text)) return 'This video is unavailable.'
   if (/requested format is not available|no video formats/i.test(text)) return 'That quality is not available. Try Max.'
   if (/ffmpeg|ffprobe/i.test(text) && /not found/i.test(text)) return 'ffmpeg is not available yet.'

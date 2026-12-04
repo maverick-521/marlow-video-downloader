@@ -10,10 +10,14 @@ const paste = document.querySelector('#paste')
 const qualities = [...document.querySelectorAll('[data-quality]')]
 
 const CIRC = 295.31
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 let quality = 'max'
 let mode = 'idle'
 let jobId = ''
 let source = null
+let holding = false
+let fromPointer = false
+let busy = false
 
 function setStatus(text, isError = false) {
   status.textContent = text
@@ -60,9 +64,67 @@ function paint(message) {
   }
 }
 
+function youtubeId(value) {
+  try {
+    const url = new URL(value)
+    const host = url.hostname.toLowerCase()
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) return url.pathname.split('/').filter(Boolean)[0] || ''
+    if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) return url.searchParams.get('v') || ''
+  } catch {
+    /* not a url */
+  }
+  return ''
+}
+
+async function browserYouTube(pageUrl) {
+  const id = youtubeId(pageUrl)
+  if (!id) return false
+  setStatus('Trying from this browser')
+  const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      videoId: id,
+      context: { client: { clientName: 'WEB', clientVersion: '2.20241120.01.00', hl: 'en' } },
+    }),
+  })
+  if (!response.ok) return false
+  const data = await response.json()
+  if (data?.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') return false
+  const formats = [...(data?.streamingData?.formats || []), ...(data?.streamingData?.adaptiveFormats || [])]
+  const combined = formats.filter((format) => format.url && /video/i.test(format.mimeType || '') && format.audioQuality)
+  combined.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0))
+  const best = combined[0]
+  if (!best?.url) return false
+  setProgress(100)
+  setMode('done')
+  setStatus('Saved')
+  const title = data?.videoDetails?.title || 'video'
+  saveFile(best.url, `${title}.mp4`)
+  return true
+}
+
+function saveFile(href, filename) {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  if (ios) {
+    window.location.assign(href)
+    return
+  }
+  const link = document.createElement('a')
+  link.href = href
+  if (filename) link.download = filename
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
+
 async function start() {
+  if (busy || mode === 'working') return
+  busy = true
   const url = urlInput.value.trim()
   if (!url) {
+    busy = false
     setStatus('Paste a video link.', true)
     urlInput.focus()
     return
@@ -75,15 +137,23 @@ async function start() {
     created = await fetch('/api/jobs', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url, quality, filename: nameInput.value }),
+        body: JSON.stringify({
+          url,
+          quality,
+          filename: nameInput.value,
+          start: document.querySelector('#start').value,
+          end: document.querySelector('#end').value,
+        }),
     })
   } catch {
+    busy = false
     setMode('idle')
     setStatus('The server did not answer.', true)
     return
   }
   const body = await created.json().catch(() => ({}))
   if (!created.ok) {
+    busy = false
     setMode('idle')
     setProgress(0)
     setStatus(body.message || 'The download did not start.', true)
@@ -96,19 +166,22 @@ async function start() {
 function listen(id) {
   source?.close()
   source = new EventSource(`/api/jobs/${id}/events`)
-  const onEvent = (event) => {
+  const onEvent = async (event) => {
     const data = JSON.parse(event.data)
     paint(data)
     if (data.status === 'done') {
       source.close()
-      const link = document.createElement('a')
-      link.href = `/api/jobs/${id}/file`
-      link.rel = 'noopener'
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
+      busy = false
+      saveFile(`/api/jobs/${id}/file`, data.filename)
     }
-    if (data.status === 'failed' || data.status === 'cancelled') source.close()
+    if (data.status === 'failed' || data.status === 'cancelled') {
+      source.close()
+      busy = false
+      if (data.status === 'failed' && /blocking downloads from this server/i.test(data.message || '')) {
+        const saved = await browserYouTube(urlInput.value).catch(() => false)
+        if (saved) return
+      }
+    }
   }
   source.addEventListener('progress', onEvent)
   source.addEventListener('done', onEvent)
@@ -116,18 +189,54 @@ function listen(id) {
 }
 
 async function cancel() {
+  busy = false
   if (!jobId) return
   source?.close()
   await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' }).catch(() => {})
+  jobId = ''
   setMode('idle')
   setProgress(0)
   setStatus('Cancelled.')
 }
 
+function launch() {
+  if (mode === 'working') return
+  if (!reduceMotion) {
+    go.classList.remove('is-holding')
+    go.classList.add('is-pop')
+    window.setTimeout(() => go.classList.remove('is-pop'), 700)
+  }
+  start()
+}
+
+go.addEventListener('pointerdown', (event) => {
+  if (mode === 'working' || (event.button != null && event.button !== 0)) return
+  holding = true
+  if (!reduceMotion) go.classList.add('is-holding')
+  go.setPointerCapture?.(event.pointerId)
+})
+
+go.addEventListener('pointerup', () => {
+  if (!holding) return
+  holding = false
+  go.classList.remove('is-holding')
+  fromPointer = true
+  launch()
+})
+
+go.addEventListener('pointercancel', () => {
+  holding = false
+  go.classList.remove('is-holding')
+})
+
 form.addEventListener('submit', (event) => {
   event.preventDefault()
+  if (fromPointer) {
+    fromPointer = false
+    return
+  }
   if (mode === 'working') cancel()
-  else start()
+  else launch()
 })
 
 paste.addEventListener('click', async () => {

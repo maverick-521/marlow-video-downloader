@@ -24,6 +24,7 @@
         </label>
 
         <button class="go" id="go" type="submit" aria-label="Download">
+          <span class="ripple" aria-hidden="true"></span>
           <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
             <circle class="ring__track" cx="50" cy="50" r="47"></circle>
             <circle class="ring__value" cx="50" cy="50" r="47"></circle>
@@ -50,6 +51,12 @@
           <label class="glass field name">
             <span class="micro">Save as</span>
             <input id="filename" name="filename" type="text" maxlength="80" autocomplete="off" placeholder="Video title" />
+          </label>
+          <label class="glass field trim">
+            <span class="micro">From</span>
+            <input id="start" inputmode="numeric" autocomplete="off" placeholder="0:00" aria-label="Start time" />
+            <span class="micro">To</span>
+            <input id="end" inputmode="numeric" autocomplete="off" placeholder="end" aria-label="End time" />
           </label>
         </div>
       </form>

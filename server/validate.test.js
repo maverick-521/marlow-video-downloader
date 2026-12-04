@@ -6,6 +6,7 @@ import {
   isPrivateAddress,
   normalizeQuality,
   sanitizeFilename,
+  sectionSpec,
 } from './validate.js'
 
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }]
@@ -61,6 +62,12 @@ describe('quality and filenames', () => {
     assert.equal(sanitizeFilename('CON'), '')
     assert.equal(sanitizeFilename(''), '')
     assert.equal(sanitizeFilename('a'.repeat(200)).length, 80)
+    assert.equal(sanitizeFilename('冬季 光.mp4'), '冬季 光')
+    assert.match(contentDisposition('冬季 光.mp4'), /filename\*=UTF-8''%E5%86%AC%E5%AD%A3%20%E5%85%89\.mp4/)
     assert.match(contentDisposition('Winter light.mp4'), /^attachment; filename="Winter light\.mp4"/)
+    assert.equal(sectionSpec('', '').spec, '')
+    assert.equal(sectionSpec('1:30', '2:00').spec, '*90-120')
+    assert.equal(sectionSpec('1:02:00', '').spec, '*3720-inf')
+    assert.match(sectionSpec('2:00', '1:00').message, /after the start/)
   })
 })
