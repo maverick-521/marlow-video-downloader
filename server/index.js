@@ -23,7 +23,7 @@ const jobs = createJobs({ tools, root })
 const app = createApp({ jobs, tools })
 
 const port = Number(process.env.PORT || 8080)
-const host = '0.0.0.0'
+const host = process.env.HOST || '0.0.0.0'
 const binDir = path.join(root, 'bin')
 await fs.mkdir(root, { recursive: true })
 
